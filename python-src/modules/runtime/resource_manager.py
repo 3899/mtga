@@ -15,10 +15,10 @@ from platformdirs import user_data_dir
 
 # 资源路径开关（显眼开关）
 # - MTGA_RESOURCE_DIR=... 指定资源目录（最高优先级）
-# - MTGA_PATH_STRICT=1 找不到资源目录就报错，禁止回退旧逻辑
-# - 统一由 .env 提供（若未设置则按空/False 处理）
+# - 未设置时按“包资源 -> 本地 modules/resources -> 运行时回退目录”自动探测
 RESOURCE_DIR = os.environ.get("MTGA_RESOURCE_DIR", "").strip()
-RESOURCE_STRICT = os.environ.get("MTGA_PATH_STRICT") == "1"
+LOGS_DIR_NAME = "logs"
+LEGACY_USER_DATA_DIR_NAME = ".mtga"
 
 
 def safe_print(message: object) -> None:
@@ -63,13 +63,26 @@ def get_user_data_dir() -> str:
     roaming = os.name == "nt"
     platform_dir = user_data_dir(app_name, appauthor=False, roaming=roaming)
 
-    # 历史兼容：旧版在 macOS/Linux 使用 ~/.mtga
-    legacy_dir = os.path.join(os.path.expanduser("~"), ".mtga")
-    user_dir = legacy_dir if os.name != "nt" and os.path.isdir(legacy_dir) else platform_dir
+    os.makedirs(platform_dir, exist_ok=True)
+    return platform_dir
 
-    # 确保目录存在
-    os.makedirs(user_dir, exist_ok=True)
-    return user_dir
+
+def get_legacy_user_data_dir() -> str:
+    """获取历史遗留用户数据目录路径。"""
+    return os.path.join(os.path.expanduser("~"), LEGACY_USER_DATA_DIR_NAME)
+
+
+def has_legacy_user_data_dir() -> bool:
+    """检测是否存在仍可能包含旧数据的历史目录。"""
+    if os.name == "nt":
+        return False
+    legacy_dir = get_legacy_user_data_dir()
+    if not os.path.isdir(legacy_dir):
+        return False
+    try:
+        return len(os.listdir(legacy_dir)) > 0
+    except Exception:
+        return True
 
 
 def _get_packaged_resource_dir() -> str | None:
@@ -99,9 +112,6 @@ def get_program_resource_dir() -> str:
     resource_dir = override_dir or packaged_dir or local_dir
     if resource_dir:
         return resource_dir
-
-    if RESOURCE_STRICT:
-        raise RuntimeError("资源目录未找到（MTGA_PATH_STRICT=1）")
 
     if runtime == "dev":
         # 开发环境使用项目根目录
@@ -145,6 +155,18 @@ def get_user_data_path(relative_path: str) -> str:
     return os.path.join(user_dir, relative_path)
 
 
+def get_logs_dir() -> str:
+    """获取日志目录路径（用户数据目录/logs）。"""
+    logs_dir = get_user_data_path(LOGS_DIR_NAME)
+    os.makedirs(logs_dir, exist_ok=True)
+    return logs_dir
+
+
+def get_log_path(filename: str) -> str:
+    """获取日志文件路径（用户数据目录/logs）。"""
+    return os.path.join(get_logs_dir(), filename)
+
+
 def get_ca_path() -> str:
     """获取 CA 目录路径（用户数据目录）"""
     return get_user_data_path("ca")
@@ -153,20 +175,6 @@ def get_ca_path() -> str:
 def get_ca_template_path() -> str:
     """获取 CA 配置模板目录路径（程序资源目录）"""
     return get_resource_path("ca")
-
-
-def get_openssl_path() -> str:
-    """获取 OpenSSL 可执行文件路径"""
-    if os.name == "nt":  # Windows
-        return get_resource_path("openssl/openssl.exe")
-    else:
-        # Unix/Linux/macOS 使用系统 OpenSSL
-        return "openssl"
-
-
-def get_openssl_dir() -> str:
-    """获取 OpenSSL 目录路径"""
-    return get_resource_path("openssl")
 
 
 def get_temp_dir() -> str:
@@ -229,8 +237,6 @@ class ResourceManager:
         self.user_data_dir = get_user_data_dir()
         self.ca_path = get_ca_path()
         self.ca_template_path = get_ca_template_path()
-        self.openssl_path = get_openssl_path()
-        self.openssl_dir = get_openssl_dir()
 
         # 初始化时复制模板文件
         self._ensure_user_data_setup()
@@ -283,6 +289,14 @@ class ResourceManager:
         """获取 hosts 备份文件路径"""
         return get_user_data_path("hosts.backup")
 
+    def get_logs_dir(self) -> str:
+        """获取日志目录路径"""
+        return get_logs_dir()
+
+    def get_log_file(self, filename: str) -> str:
+        """获取日志文件路径"""
+        return get_log_path(filename)
+
     def check_resources(self) -> list[str]:
         """检查必要资源是否存在"""
         missing_resources: list[str] = []
@@ -293,7 +307,7 @@ class ResourceManager:
         debug_info.append(f"程序资源目录: {self.program_resource_dir}")
         debug_info.append(f"用户数据目录: {self.user_data_dir}")
         debug_info.append(f"CA目录: {self.ca_path}")
-        debug_info.append(f"OpenSSL路径: {self.openssl_path}")
+        debug_info.append("证书生成后端: cryptography")
         debug_info.append(f"运行环境: {get_packaging_runtime()}")
 
         # 如果是打包环境，显示额外的调试信息
@@ -314,9 +328,5 @@ class ResourceManager:
         # 检查 CA 目录（用户数据目录）
         if not os.path.exists(self.ca_path):
             missing_resources.append(f"CA目录: {self.ca_path}")
-
-        # 检查 OpenSSL（程序资源目录）
-        if os.name == "nt" and not os.path.exists(self.openssl_path):
-            missing_resources.append(f"OpenSSL可执行文件: {self.openssl_path}")
 
         return missing_resources

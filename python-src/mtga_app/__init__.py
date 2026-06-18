@@ -12,32 +12,21 @@ from importlib import import_module
 from pathlib import Path
 from threading import Lock, Thread
 from types import TracebackType
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from platformdirs import user_data_dir
+
+from modules.runtime.resource_manager import get_log_path
 
 MTGA_PLATFORM = "tauri"
 os.environ.setdefault("MTGA_PLATFORM", MTGA_PLATFORM)
 
 
-def find_repo_root(start: Path) -> Path:
-    p = start
-    while True:
-        if (p / "modules").exists() and (p / "mtga-tauri").exists():
-            return p
-        if p.parent == p:
-            raise RuntimeError("Repo root not found (expected modules/ and mtga-tauri/).")
-        p = p.parent
-
-
-def _resolve_boot_log_path() -> Path:
+def _resolve_boot_log_path() -> Path | None:
     try:
-        user_dir = user_data_dir("MTGA", appauthor=False, roaming=os.name == "nt")
+        return Path(get_log_path("mtga_tauri_boot.log"))
     except Exception:
-        user_dir = os.path.expanduser("~")
-    with suppress(Exception):
-        os.makedirs(user_dir, exist_ok=True)
-    return Path(user_dir) / "mtga_tauri_boot.log"
+        return None
 
 
 _BOOT_LOG_PATH = _resolve_boot_log_path()
@@ -45,6 +34,8 @@ _INVOKE_LOCK = Lock()
 
 
 def _boot_log(message: str) -> None:
+    if _BOOT_LOG_PATH is None:
+        return
     try:
         timestamp = time.strftime("%Y-%m-%d %H:%M:%S ")
         with _BOOT_LOG_PATH.open("a", encoding="utf-8") as fh:
@@ -81,7 +72,7 @@ _boot_log("mtga_app init start")
 
 
 # 统一 .env 入口（显眼开关）
-# - MTGA_ENV_FILE=... 指定 env 文件路径（默认使用 mtga-tauri/.env）
+# - MTGA_ENV_FILE=... 指定 env 文件路径（默认使用项目根 .env）
 # - 已存在的环境变量优先，不会被 .env 覆盖
 TAURI_PROJECT_ROOT = Path(__file__).resolve().parents[2]
 ENV_FILE = Path(os.environ.get("MTGA_ENV_FILE", str(TAURI_PROJECT_ROOT / ".env")))
@@ -109,7 +100,16 @@ def _load_env_file(path: Path) -> None:
             os.environ[key] = value
 
 
+def _sanitize_sslkeylogfile() -> None:
+    if os.name != "nt":
+        return
+    removed = os.environ.pop("SSLKEYLOGFILE", None)
+    if removed:
+        _boot_log("Removed SSLKEYLOGFILE to avoid Windows OpenSSL_Applink crash")
+
+
 _load_env_file(ENV_FILE)
+_sanitize_sslkeylogfile()
 
 
 def _load_tauri_config(path: Path) -> dict[str, Any] | None:
@@ -125,48 +125,12 @@ def _load_tauri_config(path: Path) -> dict[str, Any] | None:
         return None
 
 
-# 模块来源控制（显眼开关）
-# - MTGA_MODULES_SOURCE=auto|local|root
-#   auto(默认): 优先 python-src/modules，找不到再回退仓库根
-#   local: 强制使用 python-src/modules
-#   root: 强制使用仓库根 modules
-# - MTGA_PATH_STRICT=1
-#   仅在 local/auto 时生效：要求 python-src/modules 必须存在，否则直接报错
-MODULES_SOURCE = os.environ.get("MTGA_MODULES_SOURCE", "").strip().lower()
-if not MODULES_SOURCE:
-    raise RuntimeError("MTGA_MODULES_SOURCE 未设置（请在 .env 中配置）")
-
-_strict_raw = os.environ.get("MTGA_PATH_STRICT")
-if _strict_raw is None:
-    raise RuntimeError("MTGA_PATH_STRICT 未设置（请在 .env 中配置）")
-if _strict_raw not in {"0", "1"}:
-    raise RuntimeError("MTGA_PATH_STRICT 仅支持 0/1")
-STRICT_MODE = _strict_raw == "1"
+# 当前仓库固定从 python-src/modules 导入 modules 包。
 LOCAL_ROOT = Path(__file__).resolve().parent.parent
 LOCAL_MODULES = LOCAL_ROOT / "modules"
-
-
-def _resolve_modules_root() -> Path:
-    if MODULES_SOURCE in {"local", "python-src"}:
-        if not LOCAL_MODULES.exists():
-            raise RuntimeError("MTGA_MODULES_SOURCE=local 但未找到 python-src/modules")
-        return LOCAL_ROOT
-
-    if MODULES_SOURCE in {"root", "repo", "repo-root"}:
-        return find_repo_root(Path(__file__).resolve())
-
-    if LOCAL_MODULES.exists():
-        return LOCAL_ROOT
-
-    if STRICT_MODE:
-        raise RuntimeError("MTGA_PATH_STRICT=1 但未找到 python-src/modules")
-    return find_repo_root(Path(__file__).resolve())
-
-
-modules_root = _resolve_modules_root()
-if STRICT_MODE and modules_root != LOCAL_ROOT:
-    raise RuntimeError("MTGA_PATH_STRICT=1 不允许回退到仓库根 modules")
-sys.path.insert(0, str(modules_root))
+if not LOCAL_MODULES.exists():
+    raise RuntimeError("未找到 python-src/modules")
+sys.path.insert(0, str(LOCAL_ROOT))
 
 try:
     from modules.platform.platform_context import get_platform
@@ -178,45 +142,22 @@ except Exception as exc:
     raise
 
 
-# 迁移期：仍需仓库根用于版本号读取
-try:
-    repo_root = find_repo_root(Path(__file__).resolve())
-except RuntimeError:
-    repo_root = TAURI_PROJECT_ROOT
-REPO_ROOT = repo_root
+# 仓库根仍用于版本号读取。
+REPO_ROOT = TAURI_PROJECT_ROOT
 
+from anyio import to_thread
 from anyio.from_thread import start_blocking_portal
 from pydantic import BaseModel
 from pytauri import AppHandle, Commands, Emitter
-from pytauri_wheel.lib import builder_factory, context_factory
 
-from modules.runtime.log_bus import pull_logs
-from modules.runtime.proxy_step_bus import pull_steps
-from modules.runtime.resource_manager import ResourceManager
-from modules.services.app_metadata import DEFAULT_METADATA
-from modules.services.app_version import resolve_app_version
-from modules.services.config_service import ConfigStore
+from .commands import register_command_groups
 
-from .commands import (
-    register_cert_commands,
-    register_hosts_commands,
-    register_log_commands,
-    register_model_test_commands,
-    register_proxy_commands,
-    register_startup_commands,
-    register_update_commands,
-    register_user_data_commands,
-)
+if TYPE_CHECKING:
+    from modules.runtime.resource_manager import ResourceManager
+    from modules.services.config_service import ConfigStore
 
 command_registry = Commands()
-register_cert_commands(command_registry)
-register_hosts_commands(command_registry)
-register_log_commands(command_registry)
-register_model_test_commands(command_registry)
-register_proxy_commands(command_registry)
-register_startup_commands(command_registry)
-register_update_commands(command_registry)
-register_user_data_commands(command_registry)
+register_command_groups(command_registry)
 
 _invoke_state: dict[str, Any] = {
     "portal": None,
@@ -252,21 +193,44 @@ class LogEventPayload(BaseModel):
 
 
 class SaveConfigPayload(BaseModel):
-    config_groups: list[dict[str, Any]]
-    current_config_index: int
-    mapped_model_id: str | None = None
+    schema_version: int | None = None
     mtga_auth_key: str | None = None
+    targets: list[dict[str, Any]] | None = None
+    failover_pools: list[dict[str, Any]] | None = None
+    published_models: list[dict[str, Any]] | None = None
+    prompt_cache_bucket_id: str | None = None
+    config_groups: list[dict[str, Any]] | None = None
+    current_config_index: int | None = None
+    mapped_model_id: str | None = None
+    proxy_mode: str | None = None
+    trae_path: str | None = None
+    minimize_to_tray_on_close: bool | None = None
+
+
+class SaveAppSettingsPayload(BaseModel):
+    minimize_to_tray_on_close: bool | None = None
+
+
+class ResolvePathPayload(BaseModel):
+    path: str
 
 
 @lru_cache(maxsize=1)
 def _get_resource_manager() -> ResourceManager:
-    return ResourceManager()
+    resource_manager_cls = import_module("modules.runtime.resource_manager").ResourceManager
+    return resource_manager_cls()
 
 
 @lru_cache(maxsize=1)
 def _get_config_store() -> ConfigStore:
+    config_store_cls = import_module("modules.services.config_service").ConfigStore
     resource_manager = _get_resource_manager()
-    return ConfigStore(resource_manager.get_user_config_file())
+    return config_store_cls(resource_manager.get_user_config_file())
+
+
+def should_minimize_to_tray_on_close() -> bool:
+    config_store = _get_config_store()
+    return bool(config_store.load_minimize_to_tray_on_close())
 
 
 @command_registry.command()
@@ -277,30 +241,110 @@ async def greet(body: GreetPayload) -> str:
 @command_registry.command()
 async def load_config() -> dict[str, Any]:
     config_store = _get_config_store()
-    config_groups, current_index = config_store.load_config_groups()
-    mapped_model_id, mtga_auth_key = config_store.load_global_config()
+    routing_config = config_store.load_model_routing_config()
+    proxy_mode, trae_path = config_store.load_proxy_settings()
+    minimize_to_tray_on_close = config_store.load_minimize_to_tray_on_close()
+    warnings = config_store.load_config_warnings()
     return {
-        "config_groups": config_groups,
-        "current_config_index": current_index,
-        "mapped_model_id": mapped_model_id,
-        "mtga_auth_key": mtga_auth_key,
+        **routing_config,
+        "proxy_mode": proxy_mode,
+        "trae_path": trae_path,
+        "minimize_to_tray_on_close": minimize_to_tray_on_close,
+        "warnings": warnings,
     }
 
 
 @command_registry.command()
 async def save_config(body: SaveConfigPayload) -> bool:
     config_store = _get_config_store()
-    return config_store.save_config_groups(
-        body.config_groups,
-        body.current_config_index,
-        body.mapped_model_id,
-        body.mtga_auth_key,
+    payload = body.model_dump(exclude_none=True)
+    proxy_mode = payload.pop("proxy_mode", None)
+    trae_path = payload.pop("trae_path", None)
+    minimize_to_tray_on_close = payload.pop("minimize_to_tray_on_close", None)
+    return config_store.save_model_routing_config(
+        payload,
+        proxy_mode=proxy_mode if isinstance(proxy_mode, str) else None,
+        trae_path=trae_path if isinstance(trae_path, str) else None,
+        minimize_to_tray_on_close=(
+            minimize_to_tray_on_close if isinstance(minimize_to_tray_on_close, bool) else None
+        ),
     )
 
 
 @command_registry.command()
+async def save_app_settings(body: SaveAppSettingsPayload) -> bool:
+    config_store = _get_config_store()
+    return config_store.save_app_settings(
+        minimize_to_tray_on_close=body.minimize_to_tray_on_close
+    )
+
+
+@command_registry.command()
+async def resolve_trae_dialog_path(body: ResolvePathPayload) -> dict[str, str]:
+    raw_path = body.path.strip()
+    if not raw_path:
+        return {"path": ""}
+    if sys.platform == "darwin" and raw_path == "%LOCALAPPDATA%\\Programs\\Trae\\Trae.exe":
+        return {"path": "/Applications/Trae.app"}
+    return {"path": os.path.expanduser(os.path.expandvars(raw_path))}
+
+
+def _browse_trae_path_sync(raw_path: str) -> str:
+    import tkinter as tk  # noqa: PLC0415
+    from tkinter import filedialog  # noqa: PLC0415
+
+    expanded = os.path.expanduser(os.path.expandvars(raw_path.strip()))
+    initial_dir = ""
+    initial_file = "Trae.app" if sys.platform == "darwin" else "Trae.exe"
+    if expanded:
+        candidate = Path(expanded)
+        if sys.platform == "darwin" and candidate.suffix.lower() == ".app":
+            if candidate.parent.exists():
+                initial_dir = str(candidate.parent)
+            initial_file = candidate.name
+        elif candidate.is_dir():
+            initial_dir = str(candidate)
+        else:
+            if candidate.parent.exists():
+                initial_dir = str(candidate.parent)
+            if candidate.name:
+                initial_file = candidate.name
+
+    root = cast(Any, tk.Tk())
+    root.withdraw()
+    root.attributes("-topmost", True)
+    root.update()
+    try:
+        selected = filedialog.askopenfilename(
+            parent=root,
+            title="选择 Trae 应用或可执行文件",
+            initialdir=initial_dir or None,
+            initialfile=initial_file,
+            filetypes=(
+                ("Trae 应用", "*.app *.exe"),
+                ("所有文件", "*"),
+            ),
+        )
+    finally:
+        root.destroy()
+    return str(selected or "").strip()
+
+
+@command_registry.command()
+async def browse_trae_path(body: ResolvePathPayload) -> dict[str, str]:
+    try:
+        path = await to_thread.run_sync(_browse_trae_path_sync, body.path)
+    except Exception as exc:  # noqa: BLE001
+        return {"path": "", "error": str(exc)}
+    return {"path": path, "error": ""}
+
+
+@command_registry.command()
 async def get_app_info() -> dict[str, Any]:
-    metadata = DEFAULT_METADATA
+    metadata_module = import_module("modules.services.app_metadata")
+    version_module = import_module("modules.services.app_version")
+    metadata = metadata_module.DEFAULT_METADATA
+    resolve_app_version = version_module.resolve_app_version
     version = resolve_app_version(project_root=REPO_ROOT)
     resource_manager = _get_resource_manager()
     default_user_data_dir = user_data_dir(
@@ -321,6 +365,7 @@ async def get_app_info() -> dict[str, Any]:
 
 def _start_log_event_stream(app_handle: AppHandle) -> None:
     def run() -> None:
+        pull_logs = import_module("modules.runtime.log_bus").pull_logs
         after_id: int | None = None
         while True:
             try:
@@ -355,6 +400,7 @@ def _start_log_event_stream(app_handle: AppHandle) -> None:
 
 def _start_proxy_step_event_stream(app_handle: AppHandle) -> None:
     def run() -> None:
+        pull_steps = import_module("modules.runtime.proxy_step_bus").pull_steps
         after_id: int | None = None
         while True:
             try:
@@ -385,6 +431,10 @@ def _start_proxy_step_event_stream(app_handle: AppHandle) -> None:
 
 
 def main() -> int:
+    pytauri_wheel_lib = import_module("pytauri_wheel.lib")
+    builder_factory = pytauri_wheel_lib.builder_factory
+    context_factory = pytauri_wheel_lib.context_factory
+
     # 开发期：让 Tauri 加载 Nuxt dev server
     dev_server = os.environ.get("DEV_SERVER")
     src_tauri_dir = os.environ.get("MTGA_SRC_TAURI_DIR")
@@ -423,8 +473,7 @@ def main() -> int:
         tauri_config = base_config
 
     with start_blocking_portal("asyncio") as portal:
-        context_factory_any = cast(Any, context_factory)
-        context = context_factory_any(
+        context = context_factory(
             # ✅ v2：context 根通常用 src-tauri 目录
             src_tauri_path,
             tauri_config=tauri_config,

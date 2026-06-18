@@ -7,7 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "版本号 (例如: 2.0.0-beta.1)"
+        description: >-
+          版本号（例如：2.0.0-beta.1）。手动触发只支持更新已存在 tag；
+          新 tag 请用 git-flow-next 创建 release 分支并通过 `pnpm release:push` 推送。
         required: false
         default: ""
       release_type:
@@ -29,8 +31,43 @@ env:
   PYTHON_VERSION: "3.13"
 
 jobs:
+  preflight-auth:
+    name: 🔐 预检发布凭据
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: 🔍 校验 CI_DEPLOY_KEY 与目标分支可访问性
+        env:
+          CI_DEPLOY_KEY: ${{ secrets.CI_DEPLOY_KEY }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${CI_DEPLOY_KEY:-}" ]; then
+            echo "❌ 缺少 secrets.CI_DEPLOY_KEY，无法执行发布回写推送"
+            exit 1
+          fi
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "${CI_DEPLOY_KEY}" > ~/.ssh/ci_deploy_key
+          chmod 600 ~/.ssh/ci_deploy_key
+
+          export GIT_SSH_COMMAND='ssh -i ~/.ssh/ci_deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new'
+          remote="git@github.com:${GITHUB_REPOSITORY}.git"
+
+          for branch in dev tauri; do
+            if ! git ls-remote --exit-code --heads "$remote" "$branch" >/dev/null; then
+              echo "❌ CI_DEPLOY_KEY 无法访问分支 ${branch}，请确认 deploy key 已配置写权限并加入规则集 bypass"
+              exit 1
+            fi
+          done
+
+          echo "✅ CI_DEPLOY_KEY 校验通过，可访问目标分支"
+
   prepare-version:
     name: 🧮 计算版本信息
+    needs: preflight-auth
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -58,15 +95,7 @@ jobs:
             if [ -n "${{ github.event.inputs.version }}" ]; then
               VERSION="${{ github.event.inputs.version }}"
             elif command -v python3 >/dev/null 2>&1; then
-              PY_VERSION_SCRIPT=$'import json\n'\
-                $'from pathlib import Path\n\n'\
-                $'tauri_conf = Path("src-tauri/tauri.conf.json")\n'\
-                $'data = json.loads(tauri_conf.read_text(encoding="utf-8"))\n'\
-                $'version = data.get("version")\n'\
-                $'if not version:\n'\
-                $'    raise SystemExit("Missing version in tauri.conf.json")\n'\
-                $'print(version)'
-              VERSION=$(python3 -c "$PY_VERSION_SCRIPT")
+              VERSION=$(python3 -c 'exec("import json\nfrom pathlib import Path\n\ntauri_conf = Path(\"src-tauri/tauri.conf.json\")\ndata = json.loads(tauri_conf.read_text(encoding=\"utf-8\"))\nversion = data.get(\"version\")\nif not version:\n    raise SystemExit(\"Missing version in tauri.conf.json\")\nprint(version)\n")')
               echo "ℹ️ 未提供版本号，回退到 src-tauri/tauri.conf.json 中的 $VERSION"
             else
               echo "❌ 无法解析 src-tauri/tauri.conf.json，请在 workflow_dispatch 中提供版本号"
@@ -97,6 +126,18 @@ jobs:
           echo "release_label=$RELEASE_LABEL" >> $GITHUB_OUTPUT
           echo "release_name=$RELEASE_NAME" >> $GITHUB_OUTPUT
 
+      - name: 🔎 校验手动重发标签存在
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: |
+          set -euo pipefail
+          TAG_NAME="${{ steps.version.outputs.tag_name }}"
+          if ! git rev-parse "$TAG_NAME^{commit}" >/dev/null 2>&1; then
+            echo "❌ workflow_dispatch 仅支持重打已存在标签: $TAG_NAME"
+            echo "请先创建并推送该标签后再重发。"
+            exit 1
+          fi
+          echo "✅ 目标标签存在：$TAG_NAME，后续构建将固定在该标签提交上"
+
   build-macos:
     name: 🍎 构建 macOS
     needs: prepare-version
@@ -121,6 +162,7 @@ jobs:
       - name: 📥 检出代码
         uses: actions/checkout@v6
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', needs.prepare-version.outputs.tag_name) || github.ref }}
           fetch-depth: 0
 
       - name: 🐍 设置 Python
@@ -239,13 +281,6 @@ jobs:
           curl -L "$ASSET_URL" -o /tmp/python-standalone.tar.gz
           tar -xzf /tmp/python-standalone.tar.gz -C "$PYEMBED_DIR"
 
-      - name: 🧾 写入 pyembed .env
-        run: |
-          set -euo pipefail
-          ENV_DIR="src-tauri/pyembed/python/lib/python3.13"
-          mkdir -p "$ENV_DIR"
-          cp .env.example "$ENV_DIR/.env"
-
       - name: 🛠️ 安装 Xcode Command Line Tools
         run: |
           sudo xcode-select --install || true
@@ -277,6 +312,10 @@ jobs:
           done
           echo "❌ 安装 pytauri 依赖失败（重试 3 次后仍失败）"
           exit 1
+        working-directory: .
+
+      - name: ✂️ 裁剪 pyembed 运行时
+        run: pnpm pyembed:prune
         working-directory: .
 
       - name: 🧱 打包 Tauri
@@ -320,6 +359,8 @@ jobs:
     steps:
       - name: 📥 检出代码
         uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', needs.prepare-version.outputs.tag_name) || github.ref }}
 
       - name: 🐍 设置 Python
         id: setup-python
@@ -444,12 +485,6 @@ jobs:
           Invoke-WebRequest -Uri $assetUrl -OutFile $archivePath
           tar -xzf $archivePath -C $pyembedDir
 
-      - name: 🧾 写入 pyembed .env
-        run: |
-          $envDir = "src-tauri/pyembed/python/Lib"
-          New-Item -ItemType Directory -Path $envDir -Force | Out-Null
-          Copy-Item -Path ".env.example" -Destination (Join-Path $envDir ".env") -Force
-
       - name: 🧩 安装 pytauri 依赖
         run: |
           $ErrorActionPreference = "Stop"
@@ -469,6 +504,10 @@ jobs:
             }
           }
           throw "❌ 安装 pytauri 依赖失败（重试 3 次后仍失败）"
+        working-directory: .
+
+      - name: ✂️ 裁剪 pyembed 运行时
+        run: pnpm pyembed:prune
         working-directory: .
 
       - name: 🧱 打包 Tauri
@@ -510,7 +549,9 @@ jobs:
       - name: 📥 检出代码
         uses: actions/checkout@v6
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', needs.prepare-version.outputs.tag_name) || github.ref }}
           fetch-depth: 0
+          ssh-key: ${{ secrets.CI_DEPLOY_KEY }}
 
       - name: 📥 下载所有构建产物
         uses: actions/download-artifact@v7
@@ -529,28 +570,6 @@ jobs:
           echo "RELEASE_TYPE=${{ needs.prepare-version.outputs.release_type }}" >> $GITHUB_ENV
           echo "RELEASE_LABEL=${{ needs.prepare-version.outputs.release_label }}" >> $GITHUB_ENV
           echo "RELEASE_NAME=${{ needs.prepare-version.outputs.release_name }}" >> $GITHUB_ENV
-
-      - name: 🏷️ 创建或更新标签
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
-          LABEL="$RELEASE_LABEL"
-          if [ "$LABEL" = "预发布版" ]; then
-            EMOJI="🚀"
-          else
-            EMOJI="🎉"
-          fi
-
-          # 删除已存在的标签（如果有）
-          git tag -d "$TAG_NAME" || true
-          git push origin :refs/tags/"$TAG_NAME" || true
-
-          # 创建新标签
-          git tag -a "$TAG_NAME" \
-            -m "$EMOJI $LABEL $VERSION"
-          git push origin "$TAG_NAME"
 
       - name: 🧮 解析发布范围（start_commit 优先，否则上一正式版 -> 当前提交）
         run: |
@@ -604,12 +623,61 @@ jobs:
           echo "TARGET_COMMIT=$TARGET_COMMIT" >> "$GITHUB_ENV"
           echo "CHANGELOG_RANGE=$CHANGELOG_RANGE" >> "$GITHUB_ENV"
 
+      - name: 🧩 计算 git-cliff 参数
+        run: |
+          set -euo pipefail
+          START_COMMIT_INPUT="${{ github.event.inputs.start_commit || '' }}"
+
+          build_ignore_tags_arg() {
+            local tag_pattern="$1"
+            local excluded_tag="$2"
+            local ignore_pattern=""
+
+            mapfile -t matched_tags < <(
+              {
+                while read -r commit; do
+                  git tag --points-at "$commit"
+                done < <(git rev-list "$CHANGELOG_RANGE")
+              } | grep -E "$tag_pattern" | grep -Fvx "$excluded_tag" | sort -u || true
+            )
+
+            if [ "${#matched_tags[@]}" -eq 0 ]; then
+              return 0
+            fi
+
+            ignore_pattern=$(
+              printf '%s\n' "${matched_tags[@]}" \
+                | sed -E 's/[][(){}.^$*+?|\\]/\\&/g' \
+                | paste -sd'|' -
+            )
+
+            if [ -n "$ignore_pattern" ]; then
+              local shell_escaped_pattern
+              printf -v shell_escaped_pattern '%q' "^(${ignore_pattern})$"
+              printf ' --ignore-tags %s' "$shell_escaped_pattern"
+            fi
+          }
+
+          RANGE_TAG_PATTERN='^v[0-9]+\.[0-9]+\.[0-9]+(-.*)?$'
+          if [ "$RELEASE_TYPE" = "release" ]; then
+            # 正式版保留范围内全部提交，但只输出当前正式版这一节。
+            IGNORE_TAGS_ARG=$(build_ignore_tags_arg "$RANGE_TAG_PATTERN" "$TAG_NAME")
+            echo "GIT_CLIFF_ARGS=--tag ${TAG_NAME}${IGNORE_TAGS_ARG} --strip all ${CHANGELOG_RANGE}" >> "$GITHUB_ENV"
+          elif [ -n "$START_COMMIT_INPUT" ]; then
+            # 手动重跑预发布且指定起点时，保留范围内全部提交，但只输出当前预发布这一节。
+            IGNORE_TAGS_ARG=$(build_ignore_tags_arg "$RANGE_TAG_PATTERN" "$TAG_NAME")
+            echo "GIT_CLIFF_ARGS=--tag ${TAG_NAME}${IGNORE_TAGS_ARG} --strip all ${CHANGELOG_RANGE}" >> "$GITHUB_ENV"
+          else
+            # 预发布只生成当前 tag 自己的说明，避免把同版本旧后缀版一起带上。
+            echo "GIT_CLIFF_ARGS=--current --tag ${TAG_NAME} --strip all" >> "$GITHUB_ENV"
+          fi
+
       - name: 📝 使用 git-cliff 生成发布说明
         uses: orhun/git-cliff-action@v4
         with:
           version: latest
           config: cliff.toml
-          args: --tag "${{ env.TAG_NAME }}" --strip all "${{ env.CHANGELOG_RANGE }}"
+          args: ${{ env.GIT_CLIFF_ARGS }}
         env:
           OUTPUT: release_notes.md
           GITHUB_REPO: ${{ github.repository }}
@@ -648,27 +716,30 @@ jobs:
         run: |
           set -euo pipefail
 
+          if [[ ! "$TAG_NAME" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ℹ️ 非正式版标签（$TAG_NAME），跳过 CHANGELOG 回写与分支同步"
+            exit 0
+          fi
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          update_changelog_for_branch() {
-            local branch="$1"
-            git checkout -B "$branch" "origin/$branch"
-
+          rewrite_changelog() {
             if [ -f CHANGELOG.md ]; then
-              # 幂等：重跑同一 TAG 时先移除已有同版本章节，再 prepend 最新内容
+              # 幂等：重跑当前正式版时先移除同版本章节，并清理历史预发布章节。
               awk -v tag="$TAG_NAME" '
-                BEGIN { skip = 0 }
-                NR <= 2 { next }
-                {
-                  if ($1 == "##") {
-                    if (skip == 1 && $2 != tag) {
-                      skip = 0
-                    }
-                    if ($2 == tag) {
-                      skip = 1
-                      next
-                    }
+                  BEGIN { skip = 0 }
+                  NR <= 2 { next }
+                  {
+                    if ($1 == "##") {
+                      if (skip == 1) {
+                        skip = 0
+                      }
+                      # CHANGELOG 只保留正式版章节；重跑当前版本时也先移除旧章节。
+                      if ($2 == tag || $2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+-/) {
+                        skip = 1
+                        next
+                      }
                   }
                   if (skip == 0) {
                     print
@@ -686,21 +757,32 @@ jobs:
               echo
               cat .changelog_rest.md
             } > CHANGELOG.md
-
-            git add CHANGELOG.md
-            if git diff --cached --quiet; then
-              echo "ℹ️ $branch 分支 CHANGELOG 无变更，跳过提交与推送"
-              return 0
-            fi
-
-            git commit -m "docs(changelog): update for ${TAG_NAME}"
-            git push origin "$branch"
           }
 
-          # 明确先推 dev，再推 tauri
           git fetch origin dev tauri
-          update_changelog_for_branch dev
-          update_changelog_for_branch tauri
+
+          # 先在 dev 回写并推送 CHANGELOG
+          git checkout -B dev origin/dev
+          rewrite_changelog
+          git add CHANGELOG.md
+          if git diff --cached --quiet; then
+            echo "ℹ️ dev 分支 CHANGELOG 无变更，跳过 dev 提交"
+          else
+            git commit -m "docs(changelog): update for ${TAG_NAME}"
+            git push origin dev
+          fi
+
+          # 再切到 tauri，合并 dev 后推送
+          # 规则集约束了推送权限，触发本action时，tauri和dev的HEAD是对齐的，且到发版之前不会有新提交
+          git fetch origin dev
+          git checkout -B tauri origin/tauri
+          git merge --no-edit origin/dev
+
+          if [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/tauri)" ]; then
+            echo "ℹ️ tauri 分支无新增提交，跳过推送"
+          else
+            git push origin tauri
+          fi
 
       - name: 🚀 创建 GitHub 发布
         uses: ncipollo/release-action@v1
@@ -708,6 +790,8 @@ jobs:
           tag: ${{ needs.prepare-version.outputs.tag_name }}
           name: ${{ needs.prepare-version.outputs.release_name }}
           bodyFile: release_notes.md
+          # 幂等：同一版本重跑时更新已存在的 release，避免重复创建报错
+          allowUpdates: true
           prerelease: ${{ needs.prepare-version.outputs.release_type != 'release' }}
           draft: false
           artifacts: |

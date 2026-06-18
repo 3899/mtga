@@ -1,6 +1,237 @@
 # CHANGELOG
 
-## v2.2.0 (Latest)
+## v2.6.0 - 2026-05-18
+
+### :sparkles: 新功能
+
+- 集成精简版 litellm 以支持多模型 API 调用 ([8be1e45](https://github.com/BiFangKNT/mtga/commit/8be1e452d643d7aa708c2760b7453c9c1bea5085))
+
+- 引入轻量级 LiteLLM 替代实现 ([a0221c7](https://github.com/BiFangKNT/mtga/commit/a0221c741621f28348241b340849b6bdbb817931))
+
+- 引入模型路由功能并重构配置系统 ([1385ae2](https://github.com/BiFangKNT/mtga/commit/1385ae2f1d4cd891599127a3ba76641ef90ded92))
+
+- 新增路由事件追踪与展示 ([1417848](https://github.com/BiFangKNT/mtga/commit/14178486306b42e5984512cdee0743971327244c))
+
+- 实现JSON Patch格式的请求体自定义补丁功能 ([2d363e5](https://github.com/BiFangKNT/mtga/commit/2d363e5e4867fb75346677a401917284141bf3e4))
+
+- 新增可视化JSON Patch编辑器，优化弹窗适配 ([8618522](https://github.com/BiFangKNT/mtga/commit/8618522ecc3cfa72fb512c5216cda898b4a51b74))
+
+- 添加关闭窗口最小化到托盘的功能 ([89cac2e](https://github.com/BiFangKNT/mtga/commit/89cac2e21a1a7d3445c237c3c335192e9b97953d))
+
+- 新增按钮宽度自定义属性并优化按钮样式与加载状态 ([17a33d9](https://github.com/BiFangKNT/mtga/commit/17a33d9b6c93cc429e5f4aedbe0dc16a173a4a93))
+
+- 支持多上游模型并更新配置体系 ([7cdadca](https://github.com/BiFangKNT/mtga/commit/7cdadcae58bf8d3dc5da0bb1ea85053ccce6037b))
+
+- 新增自定义上游模型管理与选择输入组件优化 ([ad9d4c6](https://github.com/BiFangKNT/mtga/commit/ad9d4c646105729cbb81f77a72a33fc3b8e81d08))
+
+### :bug: 修复
+
+- 移除代理层补丁并将空promptFeedback清理逻辑移至上游 ([7179c8f](https://github.com/BiFangKNT/mtga/commit/7179c8f47f4565157c3cde7d20c59204e0ddfb19))
+
+- 添加 NSIS 安装程序钩子以清理旧运行时文件 ([767d80f](https://github.com/BiFangKNT/mtga/commit/767d80f591fac9418a21c8573ea798b77784142f))
+
+- 修复空targets配置时模型路由配置迁移问题 ([22505a2](https://github.com/BiFangKNT/mtga/commit/22505a2857910d2e846325b8abdb476f2f9d246d))
+
+- 添加故障池删除校验并更新提示文案 ([aa738d0](https://github.com/BiFangKNT/mtga/commit/aa738d0be4eeee67f5f81e01c40a54d67382ae6f))
+
+- 为Target ID输入框添加只读属性与适配样式 ([8d52389](https://github.com/BiFangKNT/mtga/commit/8d5238920a6d8bc446a5ad688ef20207b4ec47b2))
+
+- 解决模型路由热切换失效的问题 ([927d0f4](https://github.com/BiFangKNT/mtga/commit/927d0f4c3fc46fe54cf6a6ad598af7fb163055b5))
+
+- 调整运行时判断并优化proxy通道逻辑 ([653fcd5](https://github.com/BiFangKNT/mtga/commit/653fcd5ffdabb352eddbc03c18a737a3b646c39f))
+
+### :art: 界面样式
+
+- 替换为标准Tailwind换行工具类，统一文本排版 ([7273be2](https://github.com/BiFangKNT/mtga/commit/7273be2f517207559150423b94bd8a8d15500e10))
+
+- 整理列表按钮的样式类统一写法 ([f521089](https://github.com/BiFangKNT/mtga/commit/f521089c71197255ccd27e52c3dcae740fa51f98))
+
+- 优化模型展示的UI布局与可读性 ([352fe2e](https://github.com/BiFangKNT/mtga/commit/352fe2ed077514bf7a554230c01c0a0adcf7cb10))
+
+## v2.5.0 - 2026-04-28
+
+### :sparkles: 新功能
+
+- 添加后台预热功能以优化启动性能 ([22f5cd0](https://github.com/BiFangKNT/mtga/commit/22f5cd0cf65610ddb1e707eb1b900a3998818c4e))
+
+- 支持 prompt cache 功能 ([c3553e7](https://github.com/BiFangKNT/mtga/commit/c3553e7db78d92c819fb6442377428b265a5e361))
+
+- 为 OpenAI 响应提供者添加提示缓存开关 ([5f86315](https://github.com/BiFangKNT/mtga/commit/5f86315fdd99523525af72f4b354ecf17e4a50a6))
+
+- 引入通用异步动作管理和加载按钮组件 ([b8c8d48](https://github.com/BiFangKNT/mtga/commit/b8c8d481fd24dca63a3bd12bec6d77a1ac3fbec9))
+
+- 新增 Trae native 自定义模型路线支持 ([71f7b43](https://github.com/BiFangKNT/mtga/commit/71f7b43eb6fcea20ab5a9dd0256d82b01b42abf7))
+
+- 实现稳定性层与运行时兼容性检查 ([6bd3a42](https://github.com/BiFangKNT/mtga/commit/6bd3a421f10b4366589f10f92fc70c319af17522))
+
+- 新增官方 base_url 代理路线和运行时状态查询 ([f724ae1](https://github.com/BiFangKNT/mtga/commit/f724ae11883b891a9dec322b427f9d4971d5271b))
+
+- 添加代理运行状态实时显示功能 ([6150c88](https://github.com/BiFangKNT/mtga/commit/6150c88ed29d6c25713c58d235e58026087b8da9))
+
+- 实现日志通道以替代事件流 ([f275ec7](https://github.com/BiFangKNT/mtga/commit/f275ec78af8b9e6a2128ae758f0e9d72469f3554))
+
+- 添加端口顺延支持并显示实际 loopback 端口 ([915c68e](https://github.com/BiFangKNT/mtga/commit/915c68e1d16d48f728640a3a0cc797fdbda37cb7))
+
+- 添加前端就绪事件与延迟初始化逻辑 ([7caff27](https://github.com/BiFangKNT/mtga/commit/7caff27b29d633f1c60926ca594c034cb9749af8))
+
+- 添加 macOS native 重写器后端和跨平台支持 ([b682573](https://github.com/BiFangKNT/mtga/commit/b6825733c03633fb3680701a62eb167e682a4e35))
+
+- 添加已结束任务清理机制 ([51bbf0e](https://github.com/BiFangKNT/mtga/commit/51bbf0ed2719a75958a3d5ab72c20e3371a067c8))
+
+- 新增代理日志追踪面板与后端存储 ([b28f6bb](https://github.com/BiFangKNT/mtga/commit/b28f6bb24982a7f2979c0ed3edbe00bb15b48b98))
+
+- 将详情面板改为侧边抽屉式弹窗 ([292e1ea](https://github.com/BiFangKNT/mtga/commit/292e1eaee9c63702d7fd8687de4d9ada6d928181))
+
+### :bug: 修复
+
+- 修正运行时检测逻辑并添加 Tauri 开发脚本 ([0d219f6](https://github.com/BiFangKNT/mtga/commit/0d219f6cb85e50d622d37a6f2519fe427520dee4))
+
+- 清理trae启动环境变量以避免冲突 ([09254c6](https://github.com/BiFangKNT/mtga/commit/09254c628df3232f2c0adf3678215f05fee50632))
+
+- 在 Windows 上修正 pnpm 入口点解析以支持 tauri dev ([1589418](https://github.com/BiFangKNT/mtga/commit/1589418ef57ca5fe589a049775f1bccaa20e4ef1))
+
+### :art: 界面样式
+
+- 为提供商选择器添加全宽度样式 ([01ef57c](https://github.com/BiFangKNT/mtga/commit/01ef57cff23a0e9849a06ddd4bdc2802376bc92f))
+
+## v2.4.0 - 2026-04-03
+
+### :sparkles: 新功能
+
+- 引入 LiteLLM 支持多提供商模型转发 ([8b4ee6d](https://github.com/BiFangKNT/mtga/commit/8b4ee6d8bd819b76dee153f9d57a2f6527d46120))
+
+- 支持模型发现策略缓存与上游鉴权分离 ([996cfde](https://github.com/BiFangKNT/mtga/commit/996cfde370b0a18272d3c1fc3737166cdb82537f))
+
+- 添加双栈 IPv4/IPv6 监听支持与优雅回退 ([6b376fd](https://github.com/BiFangKNT/mtga/commit/6b376fd07816be274e0e5f1f458caaf7fb551540))
+
+- 为上游 API 调用增加建连阶段故障重试机制 ([33abc66](https://github.com/BiFangKNT/mtga/commit/33abc66087dd358861d4003703b219eff6f59e8e))
+
+- 添加 pyembed 裁剪脚本以减小应用体积 ([b288a5d](https://github.com/BiFangKNT/mtga/commit/b288a5de236eda3420a247932be3971664b14404))
+
+- 改进上游错误处理与日志格式化 ([c500c2d](https://github.com/BiFangKNT/mtga/commit/c500c2dd0f5323fc5979d10a45e2e8a792e9ac63))
+
+- 添加前端诊断插件并改进日志目录管理 ([ca2d81d](https://github.com/BiFangKNT/mtga/commit/ca2d81d36ecc099aaff3f0cb351235a898260ceb))
+
+- 添加上游参数自愈机制以临时处理不兼容参数 ([7ded897](https://github.com/BiFangKNT/mtga/commit/7ded8979a4294ee18b5c3ebc7bf3040e7069cf65))
+
+- 重构参数自愈信号提取逻辑并支持litellm本地验证错误 ([2a55f87](https://github.com/BiFangKNT/mtga/commit/2a55f8715e4031c6a69b7c7070fd7bddb6a6871d))
+
+### :bug: 修复
+
+- 修复上游适配器中模型发现策略对路由构建的影响 ([610ddcf](https://github.com/BiFangKNT/mtga/commit/610ddcfd488739a1987092733ff06f6f38239dd3))
+
+- 延迟应用 Gemini 兼容补丁至实际请求时 ([a96e96f](https://github.com/BiFangKNT/mtga/commit/a96e96f0313447e4be2314f2489a649784f75100))
+
+- 移除模型测试中不必要的temperature参数 ([633f63b](https://github.com/BiFangKNT/mtga/commit/633f63b6332fa6cb82ac99d01f829b962ac5e85c))
+
+- 修复上游适配器中不兼容参数过滤逻辑 ([e25cf1c](https://github.com/BiFangKNT/mtga/commit/e25cf1ced4beba55f2b819bb1846e3a5f4f09446))
+
+- 修复 shell 转义问题以正确忽略标签 ([d5459e9](https://github.com/BiFangKNT/mtga/commit/d5459e907c470faaa83c87fe0938d2eaca23318a))
+
+- 修复日志路径处理并改进错误处理 ([5b7fcd7](https://github.com/BiFangKNT/mtga/commit/5b7fcd7cd388e9f0e34f14d75c2a660cd9046850))
+
+## v2.3.3 - 2026-03-19
+
+
+
+
+
+
+
+
+
+### :bug: 修复
+
+- 在Windows上移除SSLKEYLOGFILE环境变量以避免OpenSSL_Applink崩溃 ([0b64307](https://github.com/BiFangKNT/mtga/commit/0b6430720e04ddddad87eacabc483eb29284e0fe))
+
+
+
+
+
+### :sparkles: 新功能
+
+- 使用 cryptography 库替代 OpenSSL 进行证书解析 ([444cfc1](https://github.com/BiFangKNT/mtga/commit/444cfc1524359b932e2f9993dec35561111deabb))
+
+
+
+
+
+
+
+
+
+
+
+
+## v2.3.2 - 2026-03-14
+
+
+
+
+
+### :sparkles: 新功能
+
+- 支持 prerelease 版本的 SemVer 比较 ([264f724](https://github.com/BiFangKNT/mtga/commit/264f724bc3dba6e50a368cd231730190c5b2c467))
+
+
+
+
+
+
+### :bug: 修复
+
+- 修复合并视图编辑器溢出和面板定位问题 ([fb973af](https://github.com/BiFangKNT/mtga/commit/fb973afdecbe6db8e68fb2b0e0e7b11881fe1db6))
+
+
+
+
+
+
+
+
+## v2.3.1 - 2026-03-12
+
+
+### :sparkles: 新功能
+
+- 支持批量删除系统提示词记录 ([e6f7861](https://github.com/BiFangKNT/mtga/commit/e6f78614dcaa528015731c2a6a6b7bfc2cafeb6e))
+
+- 使edited_text字段可选并优化编辑时间显示 ([533cc66](https://github.com/BiFangKNT/mtga/commit/533cc6653dee4fa283d97de8f75efa7e5b9927f0))
+
+
+
+## v2.3.0 - 2026-03-10
+
+
+### :art: 界面样式
+
+- 为日志面板添加自定义滚动条样式 ([ec40204](https://github.com/BiFangKNT/mtga/commit/ec402040a94cfae63c2e5ecf3526f063c58fd1a5))
+
+
+
+### :bug: 修复
+
+- 修复合并视图表头宽度与编辑器不一致的问题 ([6af76e3](https://github.com/BiFangKNT/mtga/commit/6af76e34fd1c4d6cdf2ba701421caeef075ca2ac))
+
+
+
+### :sparkles: 新功能
+
+- 为按钮操作添加防重复点击和加载状态 ([a6de4b8](https://github.com/BiFangKNT/mtga/commit/a6de4b8b3b4e7427f99cce3dd86d056e55942a62))
+
+- 允许在无法获取系统字体时手动输入字体 ([922568e](https://github.com/BiFangKNT/mtga/commit/922568ed5f9ab3e2f89ed2e8e8fdfa107c4548d5))
+
+- 改进 MtgaSelect 下拉面板的定位和滚动行为 ([0a0c317](https://github.com/BiFangKNT/mtga/commit/0a0c3177b9a15a20586e078edc9e944cf7aba778))
+
+- 新增系统提示词管理功能 ([2d726b8](https://github.com/BiFangKNT/mtga/commit/2d726b84b47433cdf6e9c4cd5c68ff934520ee73))
+
+- 升级编辑器并支持差异对比模式 ([fb43f1b](https://github.com/BiFangKNT/mtga/commit/fb43f1b84a3d3a95b9ee84aa97448a1895bfb9af))
+
+- 添加清空日志功能 ([3038202](https://github.com/BiFangKNT/mtga/commit/30382024a663509976696f994865b2687a3f300f))
+
+
+
+## v2.2.0
 ### :sparkles: 新功能
 - feat(proxy): 支持运行时热更新代理配置 (3587ada37488acdabc0f56393069b82377fdf5e1)
 ### :bug: 修复

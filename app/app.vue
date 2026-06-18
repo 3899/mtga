@@ -31,7 +31,7 @@ if (import.meta.client) {
 /**
  * 当前选中的左侧面板 ID
  */
-const activeTab = ref("config-group");
+const activeTab = ref("model-routing");
 const direction = ref<"down" | "up">("down");
 
 /**
@@ -46,6 +46,10 @@ const selectTab = (id: string) => {
     direction.value = newIndex > oldIndex ? "down" : "up";
     activeTab.value = id;
   }
+};
+
+const clearLogs = () => {
+  logs.value = [];
 };
 
 /**
@@ -64,6 +68,30 @@ const supportsAnchor =
 
 // 记录当前激活了锚点的元素，用于及时清理
 let lastAnchorTarget: HTMLElement | null = null;
+
+const emitFrontendReady = async () => {
+  if (typeof window === "undefined") {
+    return;
+  }
+  const tauriWindow = window as Window & {
+    __TAURI__?: {
+      event?: {
+        emit?: (event: string, payload?: unknown) => Promise<unknown> | unknown;
+      };
+    };
+  };
+  const emit = tauriWindow.__TAURI__?.event?.emit;
+  if (typeof emit !== "function") {
+    return;
+  }
+  try {
+    await emit("mtga:frontend-ready", {
+      ts_ms: Date.now(),
+    });
+  } catch {
+    // ignore
+  }
+};
 
 /**
  * 监听全局鼠标悬停，捕获 mtga-tooltip 元素
@@ -111,9 +139,10 @@ const handleGlobalMouseOver = (e: MouseEvent) => {
  * 导航菜单配置
  */
 const navigation = [
-  { id: "config-group", name: "代理配置组", icon: ICONS.CONFIG_GROUP },
-  { id: "global-config", name: "全局配置", icon: ICONS.GLOBAL_CONFIG },
+  { id: "model-routing", name: "模型路由", icon: ICONS.MODEL_ROUTING },
   { id: "main-tabs", name: "主要流程", icon: ICONS.MAIN_TABS },
+  { id: "proxy-logs", name: "代理日志", icon: ICONS.PROXY_LOGS },
+  { id: "system-prompts", name: "系统提示词", icon: ICONS.SYSTEM_PROMPTS },
   { id: "settings", name: "设置", icon: ICONS.SETTINGS },
 ];
 
@@ -137,8 +166,13 @@ watch(
 );
 
 onMounted(async () => {
-  await init();
-  await runCheckUpdatesOnce();
+  try {
+    await init();
+    await nextTick();
+  } finally {
+    await emitFrontendReady();
+  }
+  void runCheckUpdatesOnce();
 });
 
 onBeforeUnmount(() => {
@@ -225,9 +259,10 @@ onBeforeUnmount(() => {
                 :key="activeTab"
                 class="flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar"
               >
-                <ConfigGroupPanel v-if="activeTab === 'config-group'" />
-                <GlobalConfigPanel v-if="activeTab === 'global-config'" />
+                <ModelRoutingPanel v-if="activeTab === 'model-routing'" />
                 <MainTabs v-if="activeTab === 'main-tabs'" />
+                <ProxyLogPanel v-if="activeTab === 'proxy-logs'" />
+                <SystemPromptPanel v-if="activeTab === 'system-prompts'" />
                 <SettingsPanel v-if="activeTab === 'settings'" />
               </div>
             </Transition>
@@ -237,7 +272,7 @@ onBeforeUnmount(() => {
 
       <template #right>
         <div class="h-full flex flex-col p-6">
-          <LogPanel :logs="logs" class="flex-1" />
+          <LogPanel :logs="logs" class="flex-1" @clear="clearLogs" />
         </div>
       </template>
 

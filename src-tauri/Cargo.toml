@@ -1,6 +1,6 @@
 [package]
 name = "mtga-tauri"
-version = "2.2.0"
+version = "2.6.0"
 description = "MTGA 的 Tauri App"
 authors = ["BiFangKNT"]
 license = "AGPL-3.0-only"
@@ -15,18 +15,18 @@ name = "app_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.5.3", features = [] }
+tauri-build = { version = "2.5.6", features = [] }
 
 [dependencies]
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 log = "0.4"
 pyo3 = "0.25"
-tauri = { version = "2.9.5", features = [] }
+tauri = { version = "2.10.3", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
 tauri-plugin-log = "2"
 tauri-plugin-pytauri = { version = "0.8" }
 tauri-plugin-shell = "2"
-tauri-plugin-dialog = "2"
 
 [profile.bundle-dev]
 inherits = "dev"

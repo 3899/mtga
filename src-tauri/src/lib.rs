@@ -10,9 +10,18 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use serde::{Deserialize, Serialize};
 use tauri::{
-    AppHandle, Emitter, Listener, Manager, RunEvent, Url, WindowEvent, ipc::Channel,
+    AppHandle, Emitter, Listener, Manager, RunEvent, Url, WindowEvent,
+    ipc::Channel,
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::PageLoadEvent,
 };
+
+const MAIN_WINDOW_LABEL: &str = "main";
+const SPLASH_WINDOW_LABEL: &str = "splash";
+const TRAY_ID: &str = "mtga-main-tray";
+const TRAY_SHOW_MENU_ID: &str = "mtga-tray-show";
+const TRAY_QUIT_MENU_ID: &str = "mtga-tray-quit";
 
 fn resolve_python_home() -> Option<PathBuf> {
     if let Some(home) = std::env::var_os("PYTHONHOME") {
@@ -45,8 +54,8 @@ fn resolve_python_home() -> Option<PathBuf> {
 static PY_WARMUP: OnceLock<PyObject> = OnceLock::new();
 static BACKEND_READY: AtomicBool = AtomicBool::new(false);
 static MAIN_PAGE_READY: AtomicBool = AtomicBool::new(false);
+static FRONTEND_READY: AtomicBool = AtomicBool::new(false);
 static MAIN_WINDOW_SHOWN: AtomicBool = AtomicBool::new(false);
-static LOG_STREAM_STARTED: AtomicBool = AtomicBool::new(false);
 
 fn set_env_var_during_startup<K, V>(key: K, value: V)
 where
@@ -76,17 +85,20 @@ fn is_splash_url(url: &Url) -> bool {
 }
 
 fn try_show_main(app_handle: &AppHandle) {
-    if !BACKEND_READY.load(Ordering::SeqCst) || !MAIN_PAGE_READY.load(Ordering::SeqCst) {
+    if !BACKEND_READY.load(Ordering::SeqCst)
+        || !MAIN_PAGE_READY.load(Ordering::SeqCst)
+        || !FRONTEND_READY.load(Ordering::SeqCst)
+    {
         return;
     }
-    let Some(main) = app_handle.get_webview_window("main") else {
+    let Some(main) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) else {
         log::warn!(target: "boot", "label=main_window_missing");
         return;
     };
     if MAIN_WINDOW_SHOWN.swap(true, Ordering::SeqCst) {
         return;
     }
-    if let Some(splash) = app_handle.get_webview_window("splash") {
+    if let Some(splash) = app_handle.get_webview_window(SPLASH_WINDOW_LABEL) {
         if let Ok(pos) = splash.outer_position() {
             let _ = main.set_position(pos);
         }
@@ -110,7 +122,7 @@ fn try_show_main(app_handle: &AppHandle) {
         );
     }
     let _ = main.emit("mtga:backend-ready", ());
-    if let Some(splash) = app_handle.get_webview_window("splash") {
+    if let Some(splash) = app_handle.get_webview_window(SPLASH_WINDOW_LABEL) {
         if let Err(error) = splash.close() {
             log::warn!(
                 target: "boot",
@@ -129,6 +141,11 @@ fn schedule_try_show_main(app_handle: AppHandle) {
         log::warn!(target: "boot", "label=run_on_main_thread_failed error={}", error);
         try_show_main(&app_handle);
     }
+}
+
+fn mark_frontend_ready(app_handle: &AppHandle) {
+    FRONTEND_READY.store(true, Ordering::SeqCst);
+    schedule_try_show_main(app_handle.clone());
 }
 
 fn resolve_python_paths(python_home: &Path) -> Vec<PathBuf> {
@@ -299,7 +316,6 @@ fn run_backend_warmup(app_handle: &AppHandle) {
     if let Err(error) = warmup_py_invoke_handler() {
         log::error!(target: "boot", "label=backend_init_error error={}", error);
     }
-    start_log_event_stream(app_handle.clone());
     BACKEND_READY.store(true, Ordering::SeqCst);
     schedule_try_show_main(app_handle.clone());
 }
@@ -349,16 +365,79 @@ fn pull_proxy_steps(
     })
 }
 
+fn pull_logs(
+    after_id: Option<i64>,
+    timeout_ms: i64,
+    max_items: i64,
+) -> PyResult<(Vec<String>, Option<i64>)> {
+    Python::with_gil(|py| {
+        let module = PyModule::import(py, "modules.runtime.log_bus")?;
+        let pull_logs = module.getattr("pull_logs")?;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("after_id", after_id)?;
+        kwargs.set_item("timeout_ms", timeout_ms)?;
+        kwargs.set_item("max_items", max_items)?;
+        let result = pull_logs.call((), Some(&kwargs))?;
+        let dict = result.downcast::<PyDict>()?;
+        let items = match dict.get_item("items")? {
+            Some(value) => value.extract::<Vec<String>>()?,
+            None => Vec::new(),
+        };
+        let next_id = match dict.get_item("next_id")? {
+            Some(value) => value.extract::<Option<i64>>()?,
+            None => None,
+        };
+        Ok((items, next_id))
+    })
+}
+
+fn ensure_proxy_status_watcher_started() -> PyResult<()> {
+    Python::with_gil(|py| {
+        let module = PyModule::import(py, "mtga_app.commands.proxy")?;
+        let starter = module.getattr("ensure_proxy_status_watcher_started")?;
+        starter.call0()?;
+        Ok(())
+    })
+}
+
+fn pull_proxy_status(
+    after_id: Option<i64>,
+    timeout_ms: i64,
+    max_items: i64,
+) -> PyResult<(Vec<String>, Option<i64>)> {
+    Python::with_gil(|py| {
+        let module = PyModule::import(py, "modules.runtime.proxy_status_bus")?;
+        let pull_status = module.getattr("pull_status")?;
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("after_id", after_id)?;
+        kwargs.set_item("timeout_ms", timeout_ms)?;
+        kwargs.set_item("max_items", max_items)?;
+        let result = pull_status.call((), Some(&kwargs))?;
+        let dict = result.downcast::<PyDict>()?;
+        let items = match dict.get_item("items")? {
+            Some(value) => value.extract::<Vec<String>>()?,
+            None => Vec::new(),
+        };
+        let next_id = match dict.get_item("next_id")? {
+            Some(value) => value.extract::<Option<i64>>()?,
+            None => None,
+        };
+        Ok((items, next_id))
+    })
+}
+
 #[tauri::command]
 fn proxy_step_channel(channel: Channel<String>, start_from_latest: Option<bool>) {
     let start_from_latest = start_from_latest.unwrap_or(false);
+    let initial_after_id = if start_from_latest {
+        pull_proxy_steps(None, 0, 1)
+            .ok()
+            .and_then(|(_, next_id)| next_id)
+    } else {
+        None
+    };
     std::thread::spawn(move || {
-        let mut after_id: Option<i64> = None;
-        if start_from_latest {
-            if let Ok((_, next_id)) = pull_proxy_steps(None, 0, 1) {
-                after_id = next_id;
-            }
-        }
+        let mut after_id: Option<i64> = initial_after_id;
         loop {
             let result = pull_proxy_steps(after_id, 1000, 200);
 
@@ -392,56 +471,33 @@ fn proxy_step_channel(channel: Channel<String>, start_from_latest: Option<bool>)
     });
 }
 
-fn start_log_event_stream(app_handle: AppHandle) {
-    if LOG_STREAM_STARTED.swap(true, Ordering::SeqCst) {
-        return;
-    }
+#[tauri::command]
+fn log_channel(channel: Channel<LogEventPayload>, after_id: Option<i64>) {
     std::thread::spawn(move || {
-        let mut after_id: Option<i64> = None;
+        let mut after_id = after_id;
         loop {
-            let result = Python::with_gil(|py| -> PyResult<(Vec<String>, Option<i64>)> {
-                let module = PyModule::import(py, "modules.runtime.log_bus")?;
-                let pull_logs = module.getattr("pull_logs")?;
-                let kwargs = PyDict::new(py);
-                kwargs.set_item("after_id", after_id)?;
-                kwargs.set_item("timeout_ms", 1000)?;
-                kwargs.set_item("max_items", 200)?;
-                let result = pull_logs.call((), Some(&kwargs))?;
-                let dict = result.downcast::<PyDict>()?;
-                let items = match dict.get_item("items")? {
-                    Some(value) => value.extract::<Vec<String>>()?,
-                    None => Vec::new(),
-                };
-                let next_id = match dict.get_item("next_id")? {
-                    Some(value) => value.extract::<Option<i64>>()?,
-                    None => None,
-                };
-                Ok((items, next_id))
-            });
+            let result = pull_logs(after_id, 1000, 200);
 
             match result {
                 Ok((items, next_id)) => {
                     if let Some(value) = next_id {
                         after_id = Some(value);
                     }
-                    if !items.is_empty() {
-                        let payload = LogEventPayload {
-                            items,
-                            next_id: after_id.unwrap_or(0),
-                        };
-                        if let Err(error) = app_handle.emit("mtga:logs", payload) {
-                            log::warn!(
-                                target: "boot",
-                                "label=log_stream_emit_failed error={}",
-                                error
-                            );
-                        }
+                    if items.is_empty() {
+                        continue;
+                    }
+                    let payload = LogEventPayload {
+                        items,
+                        next_id: after_id.unwrap_or(0),
+                    };
+                    if channel.send(payload).is_err() {
+                        return;
                     }
                 }
                 Err(error) => {
                     log::warn!(
                         target: "boot",
-                        "label=log_stream_pull_failed error={}",
+                        "label=log_channel_pull_failed error={}",
                         error
                     );
                     std::thread::sleep(Duration::from_millis(200));
@@ -449,6 +505,60 @@ fn start_log_event_stream(app_handle: AppHandle) {
             }
         }
     });
+}
+
+#[tauri::command]
+fn proxy_status_channel(
+    channel: Channel<String>,
+    start_from_latest: Option<bool>,
+) -> Result<(), String> {
+    let start_from_latest = start_from_latest.unwrap_or(false);
+    ensure_proxy_status_watcher_started().map_err(|error| {
+        log::warn!(
+            target: "boot",
+            "label=proxy_status_watcher_start_failed error={}",
+            error
+        );
+        error.to_string()
+    })?;
+
+    std::thread::spawn(move || {
+        let mut after_id: Option<i64> = None;
+        if start_from_latest {
+            if let Ok((_, next_id)) = pull_proxy_status(None, 0, 1) {
+                after_id = next_id;
+            }
+        }
+
+        loop {
+            let result = pull_proxy_status(after_id, 1000, 200);
+
+            match result {
+                Ok((items, next_id)) => {
+                    if let Some(value) = next_id {
+                        after_id = Some(value);
+                    }
+                    if items.is_empty() {
+                        continue;
+                    }
+                    for item in items {
+                        if channel.send(item).is_err() {
+                            return;
+                        }
+                    }
+                }
+                Err(error) => {
+                    log::warn!(
+                        target: "boot",
+                        "label=proxy_status_pull_failed error={}",
+                        error
+                    );
+                    std::thread::sleep(Duration::from_millis(200));
+                }
+            }
+        }
+    });
+    Ok(())
 }
 
 fn stop_proxy_on_close() {
@@ -459,6 +569,49 @@ fn stop_proxy_on_close() {
         Ok::<(), PyErr>(())
     })
     .ok();
+}
+
+fn should_minimize_to_tray_on_close() -> bool {
+    Python::with_gil(|py| -> PyResult<bool> {
+        let module = PyModule::import(py, "mtga_app")?;
+        let getter = module.getattr("should_minimize_to_tray_on_close")?;
+        getter.call0()?.extract::<bool>()
+    })
+    .unwrap_or(false)
+}
+
+fn show_main_window(app_handle: &AppHandle) {
+    let Some(main) = app_handle.get_webview_window(MAIN_WINDOW_LABEL) else {
+        log::warn!(target: "tray", "label=main_window_missing");
+        return;
+    };
+    let _ = main.set_skip_taskbar(false);
+    if let Err(error) = main.show() {
+        log::warn!(target: "tray", "label=main_show_failed error={}", error);
+        return;
+    }
+    let _ = main.unminimize();
+    let _ = main.set_focus();
+    let _ = set_tray_visible(app_handle, false);
+}
+
+fn set_tray_visible(app_handle: &AppHandle, visible: bool) -> bool {
+    let Some(tray) = app_handle.tray_by_id(TRAY_ID) else {
+        log::warn!(target: "tray", "label=tray_icon_missing");
+        return false;
+    };
+    if let Err(error) = tray.set_visible(visible) {
+        log::warn!(target: "tray", "label=tray_visibility_failed error={}", error);
+        return false;
+    }
+    true
+}
+
+fn request_shutdown(app_handle: AppHandle, shutdown_started: &AtomicBool) {
+    if shutdown_started.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    spawn_shutdown(app_handle);
 }
 
 fn spawn_shutdown(app_handle: tauri::AppHandle) {
@@ -485,6 +638,47 @@ fn inject_runtime_tag(window: &tauri::WebviewWindow) {
     }
 }
 
+fn setup_tray(app: &mut tauri::App, shutdown_started: Arc<AtomicBool>) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(app, TRAY_SHOW_MENU_ID, "显示主窗口", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, TRAY_QUIT_MENU_ID, "退出 MTGA", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+    let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
+        .menu(&menu)
+        .tooltip("MTGA")
+        .show_menu_on_left_click(false);
+    if let Some(icon) = app.default_window_icon().cloned() {
+        tray_builder = tray_builder.icon(icon);
+    }
+    let tray = tray_builder.build(app)?;
+    tray.set_visible(false)?;
+
+    app.handle()
+        .on_tray_icon_event(|app_handle, event| match event {
+            TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            }
+            | TrayIconEvent::DoubleClick {
+                button: MouseButton::Left,
+                ..
+            } => show_main_window(app_handle),
+            _ => {}
+        });
+
+    app.handle().on_menu_event(move |app_handle, event| {
+        let id: &str = event.id().as_ref();
+        if id == TRAY_SHOW_MENU_ID {
+            show_main_window(app_handle);
+        } else if id == TRAY_QUIT_MENU_ID {
+            request_shutdown(app_handle.clone(), &shutdown_started);
+        }
+    });
+
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if !cfg!(debug_assertions) && std::env::var("MTGA_RUNTIME").is_err() {
@@ -497,11 +691,16 @@ pub fn run() {
     let shutdown_started = Arc::new(AtomicBool::new(false));
 
     let backend_init_started = Arc::new(AtomicBool::new(false));
+    let setup_shutdown_started = Arc::clone(&shutdown_started);
 
     let app = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![proxy_step_channel])
-        .plugin(tauri_plugin_pytauri::init(py_invoke_handler))
+        .invoke_handler(tauri::generate_handler![
+            log_channel,
+            proxy_step_channel,
+            proxy_status_channel
+        ])
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_pytauri::init(py_invoke_handler))
         .plugin(tauri_plugin_shell::init())
         .on_page_load({
             let backend_init_started = Arc::clone(&backend_init_started);
@@ -533,10 +732,15 @@ pub fn run() {
                             .build(),
                     )?;
                 }
-                if let Some(window) = app.get_webview_window("main") {
+                setup_tray(app, Arc::clone(&setup_shutdown_started))?;
+                if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                     inject_runtime_tag(&window);
+                    let listener_handle = app.handle().clone();
+                    window.listen("mtga:frontend-ready", move |_event| {
+                        mark_frontend_ready(&listener_handle);
+                    });
                 }
-                if let Some(splash) = app.get_webview_window("splash") {
+                if let Some(splash) = app.get_webview_window(SPLASH_WINDOW_LABEL) {
                     let listener_handle = app.handle().clone();
                     splash.listen("mtga:overlay-ready", move |_event| {
                         start_backend_init(
@@ -545,6 +749,17 @@ pub fn run() {
                         );
                     });
                 }
+                let frontend_fallback_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(8));
+                    if !FRONTEND_READY.load(Ordering::SeqCst) {
+                        log::warn!(
+                            target: "boot",
+                            "label=frontend_ready_timeout_fallback"
+                        );
+                        mark_frontend_ready(&frontend_fallback_handle);
+                    }
+                });
                 Ok(())
             }
         })
@@ -552,15 +767,30 @@ pub fn run() {
             let shutdown_started = Arc::clone(&shutdown_started);
             move |window, event| {
                 if let WindowEvent::CloseRequested { api, .. } = event {
-                    if window.label() == "splash" && MAIN_WINDOW_SHOWN.load(Ordering::SeqCst) {
+                    if window.label() == SPLASH_WINDOW_LABEL
+                        && MAIN_WINDOW_SHOWN.load(Ordering::SeqCst)
+                    {
                         return;
                     }
-                    if shutdown_started.swap(true, Ordering::SeqCst) {
+                    if window.label() == MAIN_WINDOW_LABEL
+                        && MAIN_WINDOW_SHOWN.load(Ordering::SeqCst)
+                        && should_minimize_to_tray_on_close()
+                    {
+                        api.prevent_close();
+                        if !set_tray_visible(window.app_handle(), true) {
+                            let app_handle = window.app_handle().clone();
+                            request_shutdown(app_handle, &shutdown_started);
+                            return;
+                        }
+                        if let Err(error) = window.hide() {
+                            log::warn!(target: "tray", "label=main_hide_failed error={}", error);
+                        }
+                        let _ = window.set_skip_taskbar(true);
                         return;
                     }
                     api.prevent_close();
                     let app_handle = window.app_handle().clone();
-                    spawn_shutdown(app_handle);
+                    request_shutdown(app_handle, &shutdown_started);
                 }
             }
         })

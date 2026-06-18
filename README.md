@@ -6,11 +6,24 @@
 
 [![English](https://img.shields.io/badge/docs-English-purple)](docs/README.en.md) [![简体中文](https://img.shields.io/badge/文档-简体中文-yellow)](README.md) [![日本語](https://img.shields.io/badge/ドキュ-日本語-b7003a)](docs/README.ja.md) [![한국어 문서](https://img.shields.io/badge/docs-한국어-green)](docs/README.ko.md) [![Documentación en Español](https://img.shields.io/badge/docs-Español-orange)](docs/README.es.md) [![Documentation en Français](https://img.shields.io/badge/docs-Français-blue)](docs/README.fr.md) [![Documentação em Português (Brasil)](https://img.shields.io/badge/docs-Português-purple)](docs/README.pt.md) [![Dokumentation auf Deutsch](https://img.shields.io/badge/docs-Deutsch-darkgreen)](docs/README.de.md) [![Документация на русском языке](https://img.shields.io/badge/доки-Русский-darkblue)](docs/README.ru.md)
 
+<br>
+<p align="center">
+  <a href="https://trendshift.io/repositories/23691" target="_blank"><img src="https://trendshift.io/api/badge/repositories/23691" alt="BiFangKNT%2Fmtga | Trendshift" width="320" height="70"/></a>
+</p>
+<br>
+
+<p align="center">
+  <a href="https://github.com/BiFangKNT/mtga/releases/latest"><img src="https://img.shields.io/github/v/release/BiFangKNT/mtga" alt="Latest release"></a>
+  <a href="https://github.com/BiFangKNT/mtga/releases"><img src="https://img.shields.io/github/downloads/BiFangKNT/mtga/total" alt="GitHub downloads"></a>
+  <a href="https://github.com/BiFangKNT/mtga/stargazers"><img src="https://img.shields.io/github/stars/BiFangKNT/mtga" alt="GitHub stars"></a>
+  <a href="https://github.com/BiFangKNT/mtga/blob/main/LICENSE"><img src="https://img.shields.io/github/license/BiFangKNT/mtga" alt="License"></a>
+</p>
+
 ## 简介
 
 MTGA 是一个基于本地代理的 IDE 固定模型服务商解决方案，适用于 Windows 和 macOS。
 
-**注意：本项目目前只支持 openai 格式的 api ，请确认。其他格式可以转为 openai 格式后再使用。**
+**注意：从 `v2.6.0` 起，MTGA 下游统一暴露 OpenAI Chat Completions API；后端通过项目内置的 MLiteLLM 执行层转发到 `openai_chat_completion`、`openai_response`、Anthropic、Gemini 等上游，不需要额外安装第三方转发框架依赖。上游类型通过配置组里的“提供商”字段显式指定；其中 `openai_response` 会由 MTGA 在代理层完成 chat-completions 与 responses 之间的转换。限制见 [docs/provider-support.md](docs/provider-support.md)。**
 
  <details>
   <summary>你什么也看不见~~</summary>
@@ -37,6 +50,7 @@ MTGA 是一个基于本地代理的 IDE 固定模型服务商解决方案，适�
   - [😎 保持更新](#-保持更新)
   - [贡献](#贡献)
   - [架构与依赖约束](#架构与依赖约束)
+  - [友链](#友链)
   - [引用](#引用)
   - [Star History](#star-history)
 
@@ -202,6 +216,11 @@ MTGA 是一个基于本地代理的 IDE 固定模型服务商解决方案，适�
 - UI -> actions -> services -> 领域模块（cert/hosts/network/proxy/update）-> runtime/platform
 - UI 不得直接依赖领域模块，所有操作通过 actions/services 统一编排。
 - 平台相关逻辑放在 `modules/platform`。
+- 多 provider 上游调用由 `python-src/modules/mlitellm` 提供，它是项目内置的精简执行层模块，不作为独立第三方依赖安装。
+
+## 友链
+
+[![友链 linux.do](https://img.shields.io/badge/LINUX--DO-Community-blue.svg?logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB3aWR0aD0iMTIwIiBoZWlnaHQ9IjEyMCIgdmlld0JveD0iMCAwIDEyMCAxMjAiIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyI%2BPGNsaXBQYXRoIGlkPSJhIj48Y2lyY2xlIGN4PSI2MCIgY3k9IjYwIiByPSI0NyIvPjwvY2xpcFBhdGg%2BPGNpcmNsZSBmaWxsPSIjZjBmMGYwIiBjeD0iNjAiIGN5PSI2MCIgcj0iNTAiLz48cmVjdCBmaWxsPSIjMWMxYzFlIiBjbGlwLXBhdGg9InVybCgjYSkiIHg9IjEwIiB5PSIxMCIgd2lkdGg9IjEwMCIgaGVpZ2h0PSIzMCIvPjxyZWN0IGZpbGw9IiNmMGYwZjAiIGNsaXAtcGF0aD0idXJsKCNhKSIgeD0iMTAiIHk9IjQwIiB3aWR0aD0iMTAwIiBoZWlnaHQ9IjQwIi8%2BPHJlY3QgZmlsbD0iI2ZmYjAwMyIgY2xpcC1wYXRoPSJ1cmwoI2EpIiB4PSIxMCIgeT0iODAiIHdpZHRoPSIxMDAiIGhlaWdodD0iMzAiLz48L3N2Zz4%3D&style=flat)](https://linux.do/)
 
 ## 引用
 
